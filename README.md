@@ -1,5 +1,7 @@
 # 📄 Policy & Compliance Q&A (RAG)
 
+![tests](https://github.com/sidd-24/policy-compliance-rag/actions/workflows/tests.yml/badge.svg)
+
 Ask questions about company policies in plain language. Every answer cites the **document, page and section** it comes from. If the policies don't cover a question, the assistant says so instead of guessing.
 
 For compliance questions, an answer you can't check is worse than no answer. This project therefore puts most of its effort into grounding and evaluation, rather than a single PDF chat.
@@ -97,7 +99,7 @@ export GROQ_API_KEY="your_groq_api_key"     # free key at console.groq.com
 
 streamlit run app.py          # sample policies are loaded by default; upload your own PDFs in the UI
 python evaluate.py            # retrieval + refusal gate (no API key needed)
-python -m pytest -q           # 15 tests, no API key or network needed
+python -m pytest -q           # 15 tests, no API key or network needed; GitHub Actions runs them on pushes to master and on pull requests
 ```
 
 Headings are detected when they are numbered, such as `4. Passwords` or `3.2 Access reviews`. Most policy documents use this format.
