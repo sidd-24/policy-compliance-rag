@@ -2,6 +2,8 @@ import os
 from pathlib import Path
 
 import streamlit as st
+from groq import GroqError
+
 from rag.loader import load_and_chunk
 from rag.embeddings import build_vectorstore
 from rag.chain import answer_question, build_llm
@@ -57,16 +59,29 @@ if documents and api_key:
 
     if st.session_state.get("index_key") != index_key:
         with st.spinner("Reading and indexing the documents..."):
-            chunks = [c for name, doc in documents for c in load_and_chunk(doc, name=name)]
-            st.session_state["vectorstore"] = build_vectorstore(chunks)
+            chunks, errors = [], []
+            for name, doc in documents:
+                try:
+                    chunks += load_and_chunk(doc, name=name)
+                except ValueError as e:
+                    errors.append(str(e))
+            st.session_state["vectorstore"] = build_vectorstore(chunks) if chunks else None
             st.session_state["index_key"] = index_key
             st.session_state["chat_history"] = []
             st.session_state["chunk_count"] = len(chunks)
+            st.session_state["errors"] = errors
 
-        st.success(f"✅ Ready: {len(documents)} document(s), {st.session_state['chunk_count']} chunks indexed.")
+    errors = st.session_state["errors"]
+    for error in errors:
+        st.error(error)
+    if len(errors) < len(documents):
+        st.success(f"✅ Ready: {len(documents) - len(errors)} document(s), {st.session_state['chunk_count']} chunks indexed.")
 
-elif documents and not api_key:
+elif documents:
     st.warning("Please enter your Groq API key in the sidebar or set GROQ_API_KEY.")
+else:
+    # Nothing selected: forget the previous documents instead of still answering from them
+    st.session_state["vectorstore"] = st.session_state["index_key"] = None
 
 
 def show_result(result):
@@ -83,7 +98,7 @@ def show_result(result):
             st.caption(f"{c['source']} · relevance {c['score']:.2f}")
 
 
-if "vectorstore" in st.session_state and api_key:
+if st.session_state.get("vectorstore") is not None and api_key:
     st.markdown("---")
     st.subheader("Ask a question")
 
@@ -100,8 +115,12 @@ if "vectorstore" in st.session_state and api_key:
             st.write(question)
 
         with st.chat_message("assistant"):
-            with st.spinner("Searching the policies..."):
-                result = answer_question(question, st.session_state["vectorstore"], build_llm(api_key, model))
+            try:
+                with st.spinner("Searching the policies..."):
+                    result = answer_question(question, st.session_state["vectorstore"], build_llm(api_key, model))
+            except GroqError as e:
+                st.error(f"Groq could not answer. Check the API key and your rate limit. ({type(e).__name__})")
+                st.stop()
             show_result(result)
 
         st.session_state["chat_history"].append({"question": question, "result": result})

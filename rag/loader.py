@@ -10,13 +10,33 @@ from pathlib import Path
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
 from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 
-# Numbered headings such as "4. Passwords and Authentication" or "3.2 Access reviews"
-HEADING = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+([A-Z][^\n]{2,80})$", re.MULTILINE)
-PAGE_NUMBER = re.compile(r"^(page\s+)?\d+(\s*(/|of)\s*\d+)?$", re.IGNORECASE)
+# Numbered headings such as "4. Passwords and Authentication" or "3.2 Access reviews".
+# A numbered line that ends like a sentence is a list item, not a heading.
+HEADING = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+([A-ZÄÖÜ][^\n]{2,80})(?<![.,;:])$", re.MULTILINE)
+PAGE_NUMBER = re.compile(r"^(?:(?:page|seite)\s+)?(\d+)(?:\s*(?:/|of|von)\s*\d+)?$", re.IGNORECASE)
 
 CHUNK_SIZE = 800
 CHUNK_OVERLAP = 100
+
+
+def strip_edges(lines: list[str], repeated: set[str], page_number: int) -> list[str]:
+    """
+    Removes page numbers and repeated lines, but only from the top and bottom of
+    a page: the same text in the middle is content, such as a number in a table.
+    """
+    def is_furniture(line):
+        number = PAGE_NUMBER.match(line)
+        # A bare number at the edge can also be a table cell, so it has to be this page's number
+        return line in repeated or (number and (line != number[1] or int(line) == page_number))
+
+    start, end = 0, len(lines)
+    while start < end and is_furniture(lines[start]):
+        start += 1
+    while end > start and is_furniture(lines[end - 1]):
+        end -= 1
+    return lines[start:end]
 
 
 def read_pages(pdf, name: str) -> tuple[str, list[str]]:
@@ -26,17 +46,20 @@ def read_pages(pdf, name: str) -> tuple[str, list[str]]:
     `pdf` is a path or a file-like object (e.g. a Streamlit upload).
     """
     data = pdf.read() if hasattr(pdf, "read") else Path(pdf).read_bytes()
-    reader = PdfReader(BytesIO(data))
-    pages = [(page.extract_text() or "").splitlines() for page in reader.pages]
+    try:
+        reader = PdfReader(BytesIO(data))
+        pages = [[line.strip() for line in page.extract_text().splitlines() if line.strip()] for page in reader.pages]
+    except PyPdfError as e:
+        raise ValueError(f"{Path(name).name} cannot be read. It may be damaged or password-protected.") from e
+    if not any(pages):
+        raise ValueError(f"{Path(name).name} contains no text. Scanned documents need OCR first.")
 
     repeated = set()
     if len(pages) > 1:
-        counts = Counter(line.strip() for lines in pages for line in set(lines) if line.strip())
+        counts = Counter(line for lines in pages for line in set(lines))
         repeated = {line for line, n in counts.items() if n == len(pages)}
 
-    texts = ["\n".join(line for line in lines
-                       if line.strip() and line.strip() not in repeated and not PAGE_NUMBER.match(line.strip()))
-             for lines in pages]
+    texts = ["\n".join(strip_edges(lines, repeated, n)) for n, lines in enumerate(pages, start=1)]
 
     title = (reader.metadata.title if reader.metadata and reader.metadata.title else "") or Path(name).stem
     return title, texts
@@ -60,23 +83,22 @@ def chunk_document(title: str, pages: list[str], source: str, by_section: bool =
     for page_number, text in enumerate(pages, start=1):
         if not text.strip():
             continue
+        bounds = [(m.start(), f"{m.group(1)}. {m.group(2)}") for m in HEADING.finditer(text)]
         if not by_section:
             for part in splitter.split_text(text):
                 start = max(text.find(part[:50]), 0)
                 end = start + len(part)
-                before = [m for m in HEADING.finditer(text) if m.start() <= start]
-                chunk_section = f"{before[-1].group(1)}. {before[-1].group(2)}" if before else section
+                before = [name for pos, name in bounds if pos <= start]
+                chunk_section = before[-1] if before else section
                 # A fixed-size chunk can span several sections; record all of them
-                inside = [f"{m.group(1)}. {m.group(2)}" for m in HEADING.finditer(text) if start < m.start() < end]
+                inside = [name for pos, name in bounds if start < pos < end]
                 doc = _doc(part, source, title, page_number, chunk_section)
                 doc.metadata["sections_covered"] = " | ".join([chunk_section] + inside)
                 chunks.append(doc)
-            last = list(HEADING.finditer(text))
-            section = f"{last[-1].group(1)}. {last[-1].group(2)}" if last else section
+            section = bounds[-1][1] if bounds else section
             continue
 
         # Text before the first heading on this page belongs to the previous section
-        bounds = [(m.start(), f"{m.group(1)}. {m.group(2)}") for m in HEADING.finditer(text)]
         blocks = [(0, section)] + bounds
         for i, (start, name) in enumerate(blocks):
             end = blocks[i + 1][0] if i + 1 < len(blocks) else len(text)

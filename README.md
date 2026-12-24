@@ -4,6 +4,14 @@
 
 Ask questions about company policies in plain language. Every answer cites the **document, page and section** it comes from. If the policies don't cover a question, the assistant says so instead of guessing.
 
+A real answer from the evaluation run, on the sample policies:
+
+> **How quickly do critical vulnerabilities have to be patched?**
+>
+> Critical vulnerabilities (CVSS 9.0 and higher) must be patched within 14 days of release [1]. If a vulnerability is known to be actively exploited, the update must be installed within 72 hours [1].
+>
+> [1] Information Security Policy, page 2, section 6. Patch and Vulnerability Management
+
 For compliance questions, an answer you can't check is worse than no answer. This project therefore puts most of its effort into grounding and evaluation, rather than a single PDF chat.
 
 ## What it does
@@ -91,6 +99,8 @@ The two refusal stages split the work as intended. The gate stopped the four off
 
 ## Setup
 
+Use Python 3.11. The pinned packages are tested with that version.
+
 ```bash
 git clone https://github.com/sidd-24/policy-compliance-rag
 cd policy-compliance-rag
@@ -98,11 +108,11 @@ pip install -r requirements.txt
 export GROQ_API_KEY="your_groq_api_key"     # free key at console.groq.com
 
 streamlit run app.py          # sample policies are loaded by default; upload your own PDFs in the UI
-python evaluate.py            # retrieval + refusal gate (no API key needed)
-python -m pytest -q           # 15 tests, no API key or network needed; GitHub Actions runs them on pushes to master and on pull requests
+python evaluate.py            # retrieval + refusal gate (no API key needed), keeps the saved LLM results
+python -m pytest -q           # 22 tests, no API key or network needed; GitHub Actions runs them on pushes to master and on pull requests
 ```
 
-Headings are detected when they are numbered, such as `4. Passwords` or `3.2 Access reviews`. Most policy documents use this format.
+Headings are detected when they are numbered, such as `4. Passwords` or `3.2 Access reviews`. Most policy documents use this format. A numbered list item without a full stop at the end looks the same, so it can be mistaken for a heading.
 
 ## Project structure
 
@@ -125,5 +135,7 @@ Headings are detected when they are numbered, such as `4. Passwords` or `3.2 Acc
 ## Limitations
 
 - The sample policies are short: 4 documents, 42 chunks. On a large policy library, retrieval is harder, and the threshold should be re-tuned with `evaluate.py` on your own documents.
+- The app checks that an answer cites a source it was given. It does not check that the source really supports the sentence, so it shows the passage for you to read.
+- Scanned PDFs are rejected with a message, because there is no OCR.
 - The answer check uses keywords. It catches a missing or wrong number, but not every badly worded answer.
 - This answers questions about the documents it is given. It is not legal advice.

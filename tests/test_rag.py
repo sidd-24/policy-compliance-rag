@@ -1,14 +1,18 @@
 """Tests for chunking, citations, the refusal gate and the evaluation metrics. No API key or network needed."""
+import json
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from langchain_core.documents import Document
 from langchain_core.embeddings import DeterministicFakeEmbedding
+from pypdf import PdfWriter
 
+import evaluate
 from rag.chain import NOT_FOUND, answer_question, parse_citations
 from rag.embeddings import build_vectorstore
 from rag.evaluation import facts_present, retrieval_metrics, score_answer, threshold_sweep
-from rag.loader import chunk_document, load_and_chunk, read_pages
+from rag.loader import chunk_document, load_and_chunk, read_pages, strip_edges
 
 POLICY = Path("data/policies/IS-01_Information_Security_Policy.pdf")
 
@@ -31,6 +35,32 @@ def test_repeated_footer_and_page_numbers_are_removed():
     title, pages = read_pages(POLICY, POLICY.name)
     assert title == "Information Security Policy"
     assert not any("Internal" in line or line.startswith("Page ") for p in pages for line in p.splitlines())
+
+
+def test_numbers_and_repeated_lines_inside_a_page_are_kept():
+    lines = ["ACME Internal", "Years to keep", "Invoices", "8", "Lock your screen.", "Ledgers", "10", "ACME Internal", "Page 2 of 3"]
+    repeated = {"ACME Internal", "Lock your screen."}
+    assert strip_edges(lines, repeated, page_number=2) == lines[1:-2]
+    assert strip_edges(["Ledgers", "10"], set(), page_number=1) == ["Ledgers", "10"]
+    assert strip_edges(["Ledgers", "10", "4"], set(), page_number=4) == ["Ledgers", "10"]
+
+
+def test_headings_with_umlauts_but_not_numbered_steps():
+    pages = ["4. Übergangsregelung\nGilt bis Ende 2027.\n5. Lost laptops\nDo this:\n1. Call the help desk.\n2. Change your password."]
+    chunks = chunk_document("Regeln", pages, "r.pdf")
+    assert [c.metadata["section"] for c in chunks] == ["4. Übergangsregelung", "5. Lost laptops"]
+    assert "2. Change your password." in chunks[1].page_content
+
+
+def test_unreadable_and_scanned_pdfs_give_a_clear_error():
+    with pytest.raises(ValueError, match="broken.pdf cannot be read"):
+        load_and_chunk(BytesIO(b"not a pdf"), name="broken.pdf")
+    scan, writer = BytesIO(), PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.write(scan)
+    scan.seek(0)
+    with pytest.raises(ValueError, match="scan.pdf contains no text"):
+        load_and_chunk(scan, name="scan.pdf")
 
 
 def test_fixed_chunks_record_every_section_they_overlap():
@@ -81,8 +111,9 @@ def test_low_relevance_is_refused_without_calling_the_llm():
     assert result["status"] == "refused" and llm.calls == 0 and "0.20" in result["reason"]
 
 
-def test_not_found_from_the_llm_is_a_refusal():
-    result = answer_question("Guest Wi-Fi encryption?", StubStore([(doc("7. Network"), 0.5)]), StubLLM(NOT_FOUND))
+@pytest.mark.parametrize("reply", [NOT_FOUND, f"**{NOT_FOUND}**", f"`{NOT_FOUND}`", f"The sources do not say this: {NOT_FOUND}"])
+def test_not_found_from_the_llm_is_a_refusal(reply):
+    result = answer_question("Guest Wi-Fi encryption?", StubStore([(doc("7. Network"), 0.5)]), StubLLM(reply))
     assert result["status"] == "refused" and result["citations"] == []
 
 
@@ -130,3 +161,13 @@ def test_score_answer():
     assert good["correct"] and good["cited_expected"]
     refused = score_answer(ITEMS[1], {"status": "refused", "answer": "", "citations": []})
     assert refused["correct"]
+
+
+def test_a_run_without_llm_keeps_the_saved_answers(tmp_path, monkeypatch):
+    monkeypatch.setattr(evaluate, "RESULTS", tmp_path)
+    items = [{"question": "Password length?"}]
+    assert evaluate.saved_answers(items) == {}
+    saved = {"end_to_end": {"model": "m"}, "details": [{"question": "Password length?"}]}
+    (tmp_path / "eval_results.json").write_text(json.dumps({"top_k": 4, **saved}), encoding="utf-8")
+    assert evaluate.saved_answers(items) == saved
+    assert evaluate.saved_answers([{"question": "Something new?"}]) == {}  # they belong to other questions

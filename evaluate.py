@@ -5,7 +5,8 @@ on the sample policies and data/eval/questions.json.
     python evaluate.py          # retrieval and refusal gate, no API key needed
     python evaluate.py --llm    # also answers every question with Groq (needs GROQ_API_KEY)
 
-Writes results/eval_report.md and results/eval_results.json.
+Writes results/eval_report.md and results/eval_results.json. Without --llm, the
+end-to-end results of the last --llm run are kept, as long as the questions are the same.
 """
 import argparse
 import json
@@ -31,6 +32,15 @@ def build_index(by_section: bool, embeddings):
 
 def pct(x):
     return f"{x:.0%}"
+
+
+def saved_answers(items):
+    """The end-to-end results of the last --llm run, if they belong to these questions."""
+    path = RESULTS / "eval_results.json"
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if [d["question"] for d in saved.get("details", [])] != [i["question"] for i in items]:
+        return {}
+    return {key: saved[key] for key in ("end_to_end", "details")}
 
 
 def main():
@@ -84,10 +94,14 @@ def main():
                             "citations": [f"{c['source']} p.{c['page']} {c['section']}" for c in result["citations"]]})
             print(f"{item['id']}: {result['status']:9} {'ok' if details[-1]['correct'] else 'WRONG'}")
             time.sleep(1)  # stay under the free-tier rate limit
-        summary = summarise_answers(details)
-        report["end_to_end"] = {"model": args.model, **summary}
+        report["end_to_end"] = {"model": args.model, **summarise_answers(details)}
         report["details"] = details
-        lines += ["", f"## End-to-end answers ({args.model})", "",
+    else:
+        report.update(saved_answers(items))
+
+    if "end_to_end" in report:
+        summary = report["end_to_end"]
+        lines += ["", f"## End-to-end answers ({summary['model']})", "",
                   "| Metric | Result |", "|---|---|",
                   f"| Answer contains the expected facts | {pct(summary['answer_accuracy'])} |",
                   f"| Answer cites the expected section | {pct(summary['citation_accuracy'])} |",
@@ -95,7 +109,7 @@ def main():
                   f"| Answerable questions wrongly refused | {summary['false_refusals']} |",
                   f"| Answers without any citation | {summary['answered_without_citation']} |",
                   "", "### Misses", ""]
-        misses = [d for d in details if not d["correct"]]
+        misses = [d for d in report["details"] if not d["correct"]]
         lines += [f"- **{d['id']}** {d['question']} -> {d['status']}: {d['answer'][:160]}" for d in misses] or ["None."]
 
     RESULTS.mkdir(exist_ok=True)

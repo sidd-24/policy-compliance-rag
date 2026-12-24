@@ -92,10 +92,11 @@ def answer_question(question: str, vectorstore: Chroma, llm, k: int = TOP_K,
                            HumanMessage(content=f"Sources:\n\n{format_sources(hits)}\n\nQuestion: {question}")])
     text = response.content.strip()
 
-    if text.upper().startswith(NOT_FOUND):
+    cited = parse_citations(text, len(hits))
+    # Models sometimes format the reply (**NOT_FOUND**) or put it at the end of a sentence
+    if text.upper().lstrip("*`\"'").startswith(NOT_FOUND) or (NOT_FOUND in text.upper() and not cited):
         return {**result, "reason": "The retrieved passages do not answer the question."}
 
-    cited = parse_citations(text, len(hits))
     citations = [citation(n, *hits[n - 1]) for n in cited]
     status = "answered" if citations else "uncited"
     return {"status": status, "answer": text, "citations": citations, "top_score": round(top_score, 3),
