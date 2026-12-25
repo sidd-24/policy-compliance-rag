@@ -12,6 +12,10 @@ A real answer from the evaluation run, on the sample policies:
 >
 > [1] Information Security Policy, page 2, section 6. Patch and Vulnerability Management
 
+![The app: an answer with the cited passage opened, and a question about dogs in the office that is refused](docs/app.png)
+
+*The app with the sample policies. The answers are the ones saved by the evaluation run.*
+
 For compliance questions, an answer you can't check is worse than no answer. This project therefore puts most of its effort into grounding and evaluation, rather than a single PDF chat.
 
 ## What it does
